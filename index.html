@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Document Assistant</title>
+  <link rel="stylesheet" href="/Frontend/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar: Document Upload -->
+    <aside class="sidebar">
+      <!-- Document Upload Section -->
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Upload Documents</h2>
+          <span class="hint-tag" id="docStats">0 docs</span>
+        </div>
+
+        <label class="dropzone" id="dropzone" for="fileInput">
+          <input
+            id="fileInput"
+            type="file"
+            multiple
+            accept=".pdf,.txt,.md,.docx,.csv,.json"
+            hidden
+          />
+          <div class="dropzone-icon">📄</div>
+          <p class="dropzone-title">Drop files here or <span>browse</span></p>
+          <p class="dropzone-sub">PDF, TXT, MD, DOCX, CSV, JSON</p>
+        </label>
+
+        <div id="uploadStatus" class="status-banner hidden"></div>
+
+        <div class="doc-list-header">
+          <span>Indexed Knowledge Base</span>
+          <button id="clearDocsBtn" class="link-btn danger hidden" type="button">
+            Clear all
+          </button>
+        </div>
+
+        <ul id="documentList" class="document-list">
+          <li class="empty-docs">No documents uploaded yet.</li>
+        </ul>
+      </section>
+    </aside>
+
+    <!-- Main Chat Area -->
+    <main class="chat-main">
+      <header class="chat-header">
+        <div>
+          <h2>Document Assistant</h2>
+          <p class="subtitle">Ask questions about your uploaded documents</p>
+        </div>
+        <button id="clearChatBtn" class="btn btn-ghost" type="button">
+          New Chat
+        </button>
+      </header>
+
+      <section id="chatMessages" class="chat-messages">
+        <div class="welcome-card">
+          <h3>Ready to chat with your documents</h3>
+          <ol>
+            <li>Upload one or more documents (PDF, DOCX, TXT, MD, CSV, JSON) in the left sidebar.</li>
+            <li>Ask a question below to get clear, concise answers from your documents.</li>
+          </ol>
+        </div>
+      </section>
+
+      <form id="chatForm" class="chat-composer">
+        <textarea
+          id="questionInput"
+          rows="2"
+          placeholder="Ask a question about your uploaded documents... (Enter to send, Shift+Enter for new line)"
+        ></textarea>
+        <button id="sendBtn" type="submit" class="btn btn-primary">
+          Send
+        </button>
+      </form>
+    </main>
+  </div>
+
+  <script src="/Frontend/app.js"></script>
+</body>
+</html>
