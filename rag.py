@@ -26,10 +26,10 @@ STORE_PATH = DATA_DIR / "rag_store.json"
 load_dotenv(BASE_DIR / ".env", override=False)
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
-CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "800"))
-CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "150"))
-TOP_K = int(os.getenv("TOP_K", "5"))
+GROQ_MODEL = (os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b").strip()
+CHUNK_SIZE = int(os.getenv("CHUNK_SIZE") or "800")
+CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP") or "150")
+TOP_K = int(os.getenv("TOP_K") or "5")
 SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md", ".docx", ".csv", ".json"}
 
 SYSTEM_PROMPT = (
@@ -148,22 +148,43 @@ class RagStore:
 
     def search(self, query: str, doc_ids: list[str] | None = None, top_k: int = TOP_K) -> list[str]:
         pool = [c for c in self.chunks if c["doc_id"] in set(doc_ids)] if doc_ids else self.chunks
-        q_tokens = _tokens(query)
-        if not pool or not q_tokens:
-            return [c["text"] for c in pool[:top_k]]
+        if not pool:
+            return []
 
+        q_tokens = _tokens(query)
         df = Counter(t for c in pool for t in set(c.get("tokens") or _tokens(c["text"])))
         n = len(pool)
         idf = {t: math.log((n + 1) / (df[t] + 1)) + 1.0 for t in q_tokens}
-        scored = []
+        q_lower = query.lower().strip()
+
+        by_doc: dict[str, list[tuple[float, dict]]] = {}
         for c in pool:
             tf = Counter(c.get("tokens") or _tokens(c["text"]))
             score = sum(idf[t] * (1 + math.log(tf[t])) for t in q_tokens if tf[t])
-            if query.lower().strip() in c["text"].lower():
+            if q_lower and q_lower in c["text"].lower():
                 score += 2.0
-            scored.append((score, c["text"]))
-        scored.sort(key=lambda x: x[0], reverse=True)
-        return [text for _, text in scored[:top_k]]
+            by_doc.setdefault(c["doc_id"], []).append((score, c))
+
+        for items in by_doc.values():
+            items.sort(key=lambda x: x[0], reverse=True)
+
+        # Pick top chunks from every selected document so 2+ docs are all represented
+        limit = max(top_k, len(by_doc) * 3)
+        selected: list[dict] = []
+        round_idx = 0
+        while len(selected) < limit:
+            added = False
+            for items in by_doc.values():
+                if round_idx < len(items):
+                    selected.append(items[round_idx][1])
+                    added = True
+                    if len(selected) >= limit:
+                        break
+            if not added:
+                break
+            round_idx += 1
+
+        return [f"Document ({c['filename']}):\n{c['text']}" for c in selected]
 
 
 def ask_groq(
