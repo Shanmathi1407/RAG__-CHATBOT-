@@ -166,14 +166,21 @@ class RagStore:
         return [text for _, text in scored[:top_k]]
 
 
-def ask_groq(question: str, contexts: list[str], history: list[dict[str, str]]) -> str:
+def ask_groq(
+    question: str,
+    contexts: list[str],
+    history: list[dict[str, str]],
+    doc_names: list[str] | None = None,
+) -> str:
     """Send retrieved document context and question to Groq LLM."""
     if not GROQ_API_KEY or GROQ_API_KEY == "your_groq_api_key_here":
         raise ValueError("GROQ_API_KEY is missing. Set it in environment variables or .env.")
 
+    names = doc_names or []
+    doc_info = f"Total uploaded documents: {len(names)}" + (f" ({', '.join(names)})" if names else "")
     context_block = "\n\n---\n\n".join(contexts) if contexts else "No document context."
     messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history[-6:] + [
-        {"role": "user", "content": f"Context:\n{context_block}\n\nQuestion: {question.strip()}"}
+        {"role": "user", "content": f"{doc_info}\n\nContext:\n{context_block}\n\nQuestion: {question.strip()}"}
     ]
     res = Groq(api_key=GROQ_API_KEY).chat.completions.create(model=GROQ_MODEL, messages=messages, temperature=0.2, max_tokens=1024)
     answer = _CITATION_RE.sub("", res.choices[0].message.content or "")

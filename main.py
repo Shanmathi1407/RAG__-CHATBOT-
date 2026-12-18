@@ -80,8 +80,9 @@ def chat(payload: ChatRequest) -> dict[str, str]:
         raise HTTPException(status_code=400, detail="Please upload at least one document first.")
     contexts = store.search(payload.question, doc_ids=payload.doc_ids)
     history = [{"role": m.role, "content": m.content} for m in payload.history]
+    doc_names = [d["filename"] for d in store.documents.values()]
     try:
-        return {"answer": ask_groq(payload.question, contexts, history)}
+        return {"answer": ask_groq(payload.question, contexts, history, doc_names)}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except GroqError as exc:
