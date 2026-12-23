@@ -511,12 +511,42 @@ input[type="checkbox"] {
   body {
     overflow: auto;
     height: auto;
+    min-height: 100dvh;
   }
   .app-shell {
     grid-template-columns: 1fr;
     height: auto;
+    min-height: 100dvh;
+  }
+  .sidebar {
+    padding: 12px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+  .dropzone {
+    padding: 12px 10px;
+  }
+  .document-list {
+    max-height: 140px;
+  }
+  .doc-name {
+    max-width: 100%;
   }
   .chat-main {
-    height: 75vh;
+    height: 70dvh;
+    min-height: 420px;
+  }
+  .chat-header,
+  .chat-composer {
+    padding: 12px 14px;
+  }
+  .chat-messages {
+    padding: 14px;
+  }
+  .msg {
+    max-width: 92%;
+  }
+  .chat-composer textarea {
+    font-size: 16px;
   }
 }

@@ -1,5 +1,4 @@
 const state = {
-  history: [],
   documents: [],
   selectedDocIds: new Set(),
   busy: false,
@@ -358,7 +357,6 @@ async function sendMessage(question) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         question,
-        history: state.history,
         doc_ids: selectedIds.length > 0 ? selectedIds : null,
       }),
     });
@@ -370,9 +368,6 @@ async function sendMessage(question) {
     }
 
     appendMessage("assistant", data.answer);
-
-    state.history.push({ role: "user", content: question });
-    state.history.push({ role: "assistant", content: data.answer });
   } catch (err) {
     thinkingBubble.remove();
     appendMessage("assistant", `Error: ${err.message}`, { isError: true });
@@ -415,11 +410,25 @@ els.questionInput.addEventListener("keydown", (e) => {
   }
 });
 
-els.clearChatBtn.addEventListener("click", () => {
-  state.history = [];
+els.clearChatBtn.addEventListener("click", async () => {
+  await fetch("/api/chat/history", { method: "DELETE" });
   els.chatMessages.innerHTML = "";
   appendMessage("assistant", "Started a fresh conversation. Ask anything about your uploaded documents!");
 });
 
+async function fetchHistory() {
+  const res = await fetch("/api/chat/history");
+  if (!res.ok) return;
+  const data = await res.json();
+  for (const msg of data.messages || []) {
+    appendMessage(msg.role, msg.content);
+  }
+}
+
 // Initialize
-fetchDocuments();
+async function init() {
+  await fetchDocuments();
+  await fetchHistory();
+}
+
+init();

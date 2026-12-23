@@ -1,4 +1,4 @@
-"""Document extraction, chunk storage, search, and Groq LLM helper."""
+"""Document extraction, per-session storage, search, and Groq LLM helper."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import secrets
 import tempfile
 import uuid
 from collections import Counter
@@ -20,8 +21,7 @@ from pypdf import PdfReader
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(tempfile.gettempdir()) / "rag_data" if os.getenv("VERCEL") else BASE_DIR / "data"
-UPLOAD_DIR = DATA_DIR / "uploads"
-STORE_PATH = DATA_DIR / "rag_store.json"
+SESSIONS_DIR = DATA_DIR / "sessions"
 
 load_dotenv(BASE_DIR / ".env", override=False)
 
@@ -31,6 +31,7 @@ CHUNK_SIZE = int(os.getenv("CHUNK_SIZE") or "800")
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP") or "150")
 TOP_K = int(os.getenv("TOP_K") or "5")
 SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md", ".docx", ".csv", ".json"}
+MAX_HISTORY_MESSAGES = 50
 
 SYSTEM_PROMPT = (
     "You are a helpful assistant answering questions from uploaded documents.\n"
@@ -45,8 +46,19 @@ SYSTEM_PROMPT = (
 )
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{32,64}$")
 _CITATION_RE = re.compile(r"\s*(?:\[Source\s*\d+(?:,\s*\d+)*\]|【Source\s*\d+(?:,\s*\d+)*】)", re.I)
 _SOURCES_RE = re.compile(r"\n{1,2}(?:#{1,4}\s*)?(?:\*\*)?(?:Sources|References|Citations)(?:\*\*)?:?\s*\n[\s\S]*$", re.I)
+
+
+def create_session_id() -> str:
+    """Generate a cryptographically secure anonymous session ID."""
+    return secrets.token_urlsafe(32)
+
+
+def is_valid_session_id(session_id: str | None) -> bool:
+    """Validate session ID format to prevent path traversal or injection."""
+    return bool(session_id and _SESSION_ID_RE.fullmatch(session_id))
 
 
 def extract_text(filename: str, raw: bytes) -> list[tuple[str, str]]:
@@ -98,27 +110,64 @@ def _tokens(text: str) -> list[str]:
 
 
 class RagStore:
-    """Loads, stores, and searches uploaded document chunks."""
+    """Stores documents, chunks, and chat history isolated to a single session."""
 
-    def __init__(self) -> None:
+    def __init__(self, session_dir: Path) -> None:
+        self.session_dir = session_dir
+        self.upload_dir = session_dir / "uploads"
+        self.store_path = session_dir / "rag_store.json"
+        self.history_path = session_dir / "chat_history.json"
         self.documents: dict[str, dict] = {}
         self.chunks: list[dict] = []
-        if STORE_PATH.exists():
+        self.history: list[dict[str, str]] = []
+        self._load()
+
+    def _load(self) -> None:
+        if self.store_path.exists():
             try:
-                data = json.loads(STORE_PATH.read_text(encoding="utf-8"))
+                data = json.loads(self.store_path.read_text(encoding="utf-8"))
                 self.documents = {d["doc_id"]: d for d in data.get("documents", [])}
                 self.chunks = data.get("chunks", [])
             except (OSError, json.JSONDecodeError):
                 pass
+        if self.history_path.exists():
+            try:
+                saved = json.loads(self.history_path.read_text(encoding="utf-8"))
+                if isinstance(saved, list):
+                    self.history = [
+                        {"role": m["role"], "content": m["content"]}
+                        for m in saved
+                        if isinstance(m, dict) and m.get("role") in {"user", "assistant"} and isinstance(m.get("content"), str)
+                    ]
+            except (OSError, json.JSONDecodeError):
+                pass
 
     def _save(self) -> None:
-        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-        STORE_PATH.write_text(json.dumps({"documents": list(self.documents.values()), "chunks": self.chunks}, indent=2, ensure_ascii=False), encoding="utf-8")
+        self.upload_dir.mkdir(parents=True, exist_ok=True)
+        self.store_path.write_text(
+            json.dumps({"documents": list(self.documents.values()), "chunks": self.chunks}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    def _save_history(self) -> None:
+        self.session_dir.mkdir(parents=True, exist_ok=True)
+        self.history_path.write_text(json.dumps(self.history, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def append_history(self, question: str, answer: str) -> None:
+        self.history.append({"role": "user", "content": question})
+        self.history.append({"role": "assistant", "content": answer})
+        if len(self.history) > MAX_HISTORY_MESSAGES:
+            self.history = self.history[-MAX_HISTORY_MESSAGES:]
+        self._save_history()
+
+    def clear_history(self) -> None:
+        self.history.clear()
+        self._save_history()
 
     def add(self, filename: str, raw: bytes, sections: list[tuple[str, str]]) -> dict:
-        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        self.upload_dir.mkdir(parents=True, exist_ok=True)
         doc_id, safe_name = uuid.uuid4().hex[:12], Path(filename).name
-        (UPLOAD_DIR / f"{doc_id}_{safe_name}").write_bytes(raw)
+        (self.upload_dir / f"{doc_id}_{safe_name}").write_bytes(raw)
 
         new_chunks = [
             {"chunk_id": f"{doc_id}_{i}", "doc_id": doc_id, "filename": safe_name, "location": loc, "chunk_index": i, "text": piece, "tokens": _tokens(piece)}
@@ -135,14 +184,14 @@ class RagStore:
         if not doc:
             return False
         self.chunks = [c for c in self.chunks if c["doc_id"] != doc_id]
-        (UPLOAD_DIR / f"{doc_id}_{doc['filename']}").unlink(missing_ok=True)
+        (self.upload_dir / f"{doc_id}_{doc['filename']}").unlink(missing_ok=True)
         self._save()
         return True
 
     def clear(self) -> None:
         self.documents.clear()
         self.chunks.clear()
-        for p in UPLOAD_DIR.glob("*") if UPLOAD_DIR.exists() else []:
+        for p in self.upload_dir.glob("*") if self.upload_dir.exists() else []:
             p.unlink(missing_ok=True)
         self._save()
 
@@ -185,6 +234,23 @@ class RagStore:
             round_idx += 1
 
         return [f"Document ({c['filename']}):\n{c['text']}" for c in selected]
+
+
+_SESSION_STORES: dict[str, RagStore] = {}
+
+
+def get_session_store(session_id: str) -> RagStore:
+    """Return the isolated RagStore for a validated anonymous session ID."""
+    if not is_valid_session_id(session_id):
+        raise ValueError("Invalid session identifier.")
+
+    if session_id not in _SESSION_STORES:
+        sessions_root = SESSIONS_DIR.resolve()
+        session_dir = (sessions_root / session_id).resolve()
+        if session_dir.parent != sessions_root:
+            raise ValueError("Invalid session path.")
+        _SESSION_STORES[session_id] = RagStore(session_dir)
+    return _SESSION_STORES[session_id]
 
 
 def ask_groq(
