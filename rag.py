@@ -52,13 +52,27 @@ _SOURCES_RE = re.compile(r"\n{1,2}(?:#{1,4}\s*)?(?:\*\*)?(?:Sources|References|C
 
 
 def create_session_id() -> str:
-    """Generate a cryptographically secure anonymous session ID."""
     return secrets.token_urlsafe(32)
 
 
 def is_valid_session_id(session_id: str | None) -> bool:
-    """Validate session ID format to prevent path traversal or injection."""
     return bool(session_id and _SESSION_ID_RE.fullmatch(session_id))
+
+
+def _tokens(text: str) -> list[str]:
+    return _TOKEN_RE.findall(text.lower())
+
+
+def _read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
+    except (OSError, json.JSONDecodeError):
+        return default
+
+
+def _write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def extract_text(filename: str, raw: bytes) -> list[tuple[str, str]]:
@@ -68,13 +82,12 @@ def extract_text(filename: str, raw: bytes) -> list[tuple[str, str]]:
         raise ValueError(f"Unsupported file type '{ext}'.")
 
     if ext == ".pdf":
-        pages = [(f"Page {i}", (p.extract_text() or "").strip()) for i, p in enumerate(PdfReader(io.BytesIO(raw)).pages, 1)]
-        sections = [(loc, txt) for loc, txt in pages if txt]
+        sections = [(f"Page {i}", txt) for i, p in enumerate(PdfReader(io.BytesIO(raw)).pages, 1) if (txt := (p.extract_text() or "").strip())]
     elif ext == ".docx":
         doc = DocxDocument(io.BytesIO(raw))
         lines = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
         lines += [" | ".join(c.text.strip() for c in r.cells if c.text.strip()) for t in doc.tables for r in t.rows]
-        text = "\n".join(line for line in lines if line).strip()
+        text = "\n".join(filter(None, lines)).strip()
         sections = [("Document", text)] if text else []
     else:
         text = raw.decode("utf-8-sig", errors="replace").strip()
@@ -93,10 +106,8 @@ def split_chunks(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP
     chunks, start = [], 0
     while start < len(text):
         end = min(len(text), start + size)
-        if end < len(text):
-            cut = max(text.rfind("\n", start + size // 2, end), text.rfind(". ", start + size // 2, end))
-            if cut > start:
-                end = cut + 1
+        if end < len(text) and (cut := max(text.rfind("\n", start + size // 2, end), text.rfind(". ", start + size // 2, end))) > start:
+            end = cut + 1
         if piece := text[start:end].strip():
             chunks.append(piece)
         if end >= len(text):
@@ -105,70 +116,44 @@ def split_chunks(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP
     return chunks
 
 
-def _tokens(text: str) -> list[str]:
-    return _TOKEN_RE.findall(text.lower())
-
-
 class RagStore:
     """Stores documents, chunks, and chat history isolated to a single session."""
 
     def __init__(self, session_dir: Path) -> None:
-        self.session_dir = session_dir
         self.upload_dir = session_dir / "uploads"
         self.store_path = session_dir / "rag_store.json"
         self.history_path = session_dir / "chat_history.json"
         self.documents: dict[str, dict] = {}
         self.chunks: list[dict] = []
         self.history: list[dict[str, str]] = []
-        self._load()
-
-    def _load(self) -> None:
-        if self.store_path.exists():
-            try:
-                data = json.loads(self.store_path.read_text(encoding="utf-8"))
-                self.documents = {d["doc_id"]: d for d in data.get("documents", [])}
-                self.chunks = data.get("chunks", [])
-            except (OSError, json.JSONDecodeError):
-                pass
-        if self.history_path.exists():
-            try:
-                saved = json.loads(self.history_path.read_text(encoding="utf-8"))
-                if isinstance(saved, list):
-                    self.history = [
-                        {"role": m["role"], "content": m["content"]}
-                        for m in saved
-                        if isinstance(m, dict) and m.get("role") in {"user", "assistant"} and isinstance(m.get("content"), str)
-                    ]
-            except (OSError, json.JSONDecodeError):
-                pass
+        data = _read_json(self.store_path, {})
+        if isinstance(data, dict):
+            self.documents = {d["doc_id"]: d for d in data.get("documents", [])}
+            self.chunks = data.get("chunks", [])
+        saved = _read_json(self.history_path, [])
+        if isinstance(saved, list):
+            self.history = [
+                {"role": m["role"], "content": m["content"]}
+                for m in saved
+                if isinstance(m, dict) and m.get("role") in {"user", "assistant"} and isinstance(m.get("content"), str)
+            ]
 
     def _save(self) -> None:
         self.upload_dir.mkdir(parents=True, exist_ok=True)
-        self.store_path.write_text(
-            json.dumps({"documents": list(self.documents.values()), "chunks": self.chunks}, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-
-    def _save_history(self) -> None:
-        self.session_dir.mkdir(parents=True, exist_ok=True)
-        self.history_path.write_text(json.dumps(self.history, indent=2, ensure_ascii=False), encoding="utf-8")
+        _write_json(self.store_path, {"documents": list(self.documents.values()), "chunks": self.chunks})
 
     def append_history(self, question: str, answer: str) -> None:
-        self.history.append({"role": "user", "content": question})
-        self.history.append({"role": "assistant", "content": answer})
-        if len(self.history) > MAX_HISTORY_MESSAGES:
-            self.history = self.history[-MAX_HISTORY_MESSAGES:]
-        self._save_history()
+        self.history = (self.history + [{"role": "user", "content": question}, {"role": "assistant", "content": answer}])[-MAX_HISTORY_MESSAGES:]
+        _write_json(self.history_path, self.history)
 
     def clear_history(self) -> None:
         self.history.clear()
-        self._save_history()
+        _write_json(self.history_path, self.history)
 
     def add(self, filename: str, raw: bytes, sections: list[tuple[str, str]]) -> dict:
         self.upload_dir.mkdir(parents=True, exist_ok=True)
         doc_id, safe_name = uuid.uuid4().hex[:12], Path(filename).name
         (self.upload_dir / f"{doc_id}_{safe_name}").write_bytes(raw)
-
         new_chunks = [
             {"chunk_id": f"{doc_id}_{i}", "doc_id": doc_id, "filename": safe_name, "location": loc, "chunk_index": i, "text": piece, "tokens": _tokens(piece)}
             for i, (loc, piece) in enumerate((loc, p) for loc, txt in sections for p in split_chunks(txt))
@@ -199,40 +184,20 @@ class RagStore:
         pool = [c for c in self.chunks if c["doc_id"] in set(doc_ids)] if doc_ids else self.chunks
         if not pool:
             return []
-
-        q_tokens = _tokens(query)
-        df = Counter(t for c in pool for t in set(c.get("tokens") or _tokens(c["text"])))
-        n = len(pool)
+        chunk_tokens = [(c, c.get("tokens") or _tokens(c["text"])) for c in pool]
+        q_tokens, q_lower, n = _tokens(query), query.lower().strip(), len(pool)
+        df = Counter(t for _, toks in chunk_tokens for t in set(toks))
         idf = {t: math.log((n + 1) / (df[t] + 1)) + 1.0 for t in q_tokens}
-        q_lower = query.lower().strip()
-
         by_doc: dict[str, list[tuple[float, dict]]] = {}
-        for c in pool:
-            tf = Counter(c.get("tokens") or _tokens(c["text"]))
-            score = sum(idf[t] * (1 + math.log(tf[t])) for t in q_tokens if tf[t])
-            if q_lower and q_lower in c["text"].lower():
-                score += 2.0
+        for c, toks in chunk_tokens:
+            tf = Counter(toks)
+            score = sum(idf[t] * (1 + math.log(tf[t])) for t in q_tokens if tf[t]) + (2.0 if q_lower and q_lower in c["text"].lower() else 0.0)
             by_doc.setdefault(c["doc_id"], []).append((score, c))
-
         for items in by_doc.values():
             items.sort(key=lambda x: x[0], reverse=True)
-
         # Pick top chunks from every selected document so 2+ docs are all represented
-        limit = max(top_k, len(by_doc) * 3)
-        selected: list[dict] = []
-        round_idx = 0
-        while len(selected) < limit:
-            added = False
-            for items in by_doc.values():
-                if round_idx < len(items):
-                    selected.append(items[round_idx][1])
-                    added = True
-                    if len(selected) >= limit:
-                        break
-            if not added:
-                break
-            round_idx += 1
-
+        groups = list(by_doc.values())
+        selected = [g[r][1] for r in range(max(len(g) for g in groups)) for g in groups if r < len(g)][:max(top_k, len(groups) * 3)]
         return [f"Document ({c['filename']}):\n{c['text']}" for c in selected]
 
 
@@ -240,10 +205,8 @@ _SESSION_STORES: dict[str, RagStore] = {}
 
 
 def get_session_store(session_id: str) -> RagStore:
-    """Return the isolated RagStore for a validated anonymous session ID."""
     if not is_valid_session_id(session_id):
         raise ValueError("Invalid session identifier.")
-
     if session_id not in _SESSION_STORES:
         sessions_root = SESSIONS_DIR.resolve()
         session_dir = (sessions_root / session_id).resolve()
@@ -253,16 +216,10 @@ def get_session_store(session_id: str) -> RagStore:
     return _SESSION_STORES[session_id]
 
 
-def ask_groq(
-    question: str,
-    contexts: list[str],
-    history: list[dict[str, str]],
-    doc_names: list[str] | None = None,
-) -> str:
+def ask_groq(question: str, contexts: list[str], history: list[dict[str, str]], doc_names: list[str] | None = None) -> str:
     """Send retrieved document context and question to Groq LLM."""
     if not GROQ_API_KEY or GROQ_API_KEY == "your_groq_api_key_here":
         raise ValueError("GROQ_API_KEY is missing. Set it in environment variables or .env.")
-
     names = doc_names or []
     doc_info = f"Total uploaded documents: {len(names)}" + (f" ({', '.join(names)})" if names else "")
     context_block = "\n\n---\n\n".join(contexts) if contexts else "No document context."
@@ -270,5 +227,4 @@ def ask_groq(
         {"role": "user", "content": f"{doc_info}\n\nContext:\n{context_block}\n\nQuestion: {question.strip()}"}
     ]
     res = Groq(api_key=GROQ_API_KEY).chat.completions.create(model=GROQ_MODEL, messages=messages, temperature=0.2, max_tokens=1024)
-    answer = _CITATION_RE.sub("", res.choices[0].message.content or "")
-    return _SOURCES_RE.sub("", answer).strip()
+    return _SOURCES_RE.sub("", _CITATION_RE.sub("", res.choices[0].message.content or "")).strip()

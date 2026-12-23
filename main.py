@@ -12,19 +12,9 @@ from fastapi.staticfiles import StaticFiles
 from groq import GroqError
 from pydantic import BaseModel, Field
 
-from rag import (
-    BASE_DIR,
-    ask_groq,
-    create_session_id,
-    extract_text,
-    get_session_store,
-    is_valid_session_id,
-)
+from rag import BASE_DIR, ask_groq, create_session_id, extract_text, get_session_store, is_valid_session_id
 
-FRONTEND_DIR = next(
-    (p for p in (BASE_DIR / "Frontend", BASE_DIR / "frontend") if p.exists()),
-    BASE_DIR / "Frontend",
-)
+FRONTEND_DIR = next((p for p in (BASE_DIR / "Frontend", BASE_DIR / "frontend") if p.exists()), BASE_DIR / "Frontend")
 SESSION_COOKIE_NAME = "rag_session"
 SESSION_COOKIE_MAX_AGE = 60 * 60 * 24 * 30  # 30 days
 
@@ -35,23 +25,17 @@ if FRONTEND_DIR.exists():
 
 @app.middleware("http")
 async def session_middleware(request: Request, call_next):
-    """Assign and enforce an HTTP-only anonymous session cookie per visitor."""
     cookie_sid = request.cookies.get(SESSION_COOKIE_NAME)
-    is_new_session = not is_valid_session_id(cookie_sid)
-    session_id = create_session_id() if is_new_session else cookie_sid
-    request.state.session_id = session_id
-
+    is_new = not is_valid_session_id(cookie_sid)
+    request.state.session_id = create_session_id() if is_new else cookie_sid
     response = await call_next(request)
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store, private"
-    if is_new_session:
-        is_https = (
-            request.url.scheme == "https"
-            or request.headers.get("x-forwarded-proto", "").lower() == "https"
-        )
+    if is_new:
+        is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
         response.set_cookie(
             key=SESSION_COOKIE_NAME,
-            value=session_id,
+            value=request.state.session_id,
             max_age=SESSION_COOKIE_MAX_AGE,
             httponly=True,
             samesite="lax",
@@ -62,7 +46,6 @@ async def session_middleware(request: Request, call_next):
 
 
 def _session_store(request: Request):
-    """Return the RagStore bound strictly to the server-verified cookie session."""
     return get_session_store(request.state.session_id)
 
 
@@ -93,15 +76,13 @@ async def upload_documents(request: Request, files: list[UploadFile] = File(...)
     store = _session_store(request)
     uploaded, errors = [], []
     for file in files:
-        name = Path(file.filename or "untitled").name
-        raw = await file.read()
+        name, raw = Path(file.filename or "untitled").name, await file.read()
         try:
             if not raw:
                 raise ValueError("File is empty.")
             uploaded.append(store.add(name, raw, extract_text(name, raw)))
         except Exception as exc:
             errors.append({"filename": name, "error": str(exc)})
-
     if not uploaded and errors:
         raise HTTPException(status_code=400, detail=errors[0]["error"])
     return {"uploaded": uploaded, "errors": errors, "total_documents": len(store.documents), "total_chunks": len(store.chunks)}
@@ -109,8 +90,7 @@ async def upload_documents(request: Request, files: list[UploadFile] = File(...)
 
 @app.delete("/api/documents/{doc_id}")
 def delete_document(request: Request, doc_id: str) -> dict[str, str]:
-    store = _session_store(request)
-    if not store.delete(doc_id):
+    if not _session_store(request).delete(doc_id):
         raise HTTPException(status_code=404, detail="Document not found.")
     return {"deleted": doc_id}
 
@@ -123,8 +103,7 @@ def clear_documents(request: Request) -> dict[str, bool]:
 
 @app.get("/api/chat/history")
 def get_chat_history(request: Request) -> dict[str, list[dict[str, str]]]:
-    store = _session_store(request)
-    return {"messages": store.history}
+    return {"messages": _session_store(request).history}
 
 
 @app.delete("/api/chat/history")
@@ -138,25 +117,18 @@ def chat(request: Request, payload: ChatRequest) -> dict[str, str]:
     store = _session_store(request)
     if not store.chunks:
         raise HTTPException(status_code=400, detail="Please upload at least one document first.")
-
-    if payload.doc_ids is not None:
-        valid_ids = [doc_id for doc_id in payload.doc_ids if doc_id in store.documents]
-        if payload.doc_ids and not valid_ids:
-            raise HTTPException(status_code=404, detail="Document not found.")
-        search_ids = valid_ids or None
-    else:
-        search_ids = None
-
-    contexts = store.search(payload.question, doc_ids=search_ids)
-    active_ids = set(search_ids) if search_ids else None
+    valid_ids = [doc_id for doc_id in (payload.doc_ids or []) if doc_id in store.documents]
+    if payload.doc_ids and not valid_ids:
+        raise HTTPException(status_code=404, detail="Document not found.")
+    search_ids = valid_ids or None
+    active_ids = set(search_ids or ())
     doc_names = [d["filename"] for doc_id, d in store.documents.items() if not active_ids or doc_id in active_ids]
     try:
-        answer = ask_groq(payload.question, contexts, store.history, doc_names)
+        answer = ask_groq(payload.question, store.search(payload.question, doc_ids=search_ids), store.history, doc_names)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except GroqError as exc:
         raise HTTPException(status_code=502, detail=f"Groq API error: {exc}") from exc
-
     store.append_history(payload.question, answer)
     return {"answer": answer}
 
