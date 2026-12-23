@@ -45,6 +45,14 @@ SYSTEM_PROMPT = (
     "If the document does not have the answer, say so simply."
 )
 
+GENERAL_SYSTEM_PROMPT = (
+    "You are a helpful Document Assistant.\n"
+    "No documents have been uploaded yet. Chat naturally and helpfully with the user "
+    "(respond warmly to greetings and answer general questions concisely), "
+    "and gently mention they can upload documents anytime to ask questions about them.\n"
+    "Keep answers clear, simple, and concise."
+)
+
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{32,64}$")
 _CITATION_RE = re.compile(r"\s*(?:\[Source\s*\d+(?:,\s*\d+)*\]|【Source\s*\d+(?:,\s*\d+)*】)", re.I)
@@ -221,10 +229,14 @@ def ask_groq(question: str, contexts: list[str], history: list[dict[str, str]], 
     if not GROQ_API_KEY or GROQ_API_KEY == "your_groq_api_key_here":
         raise ValueError("GROQ_API_KEY is missing. Set it in environment variables or .env.")
     names = doc_names or []
-    doc_info = f"Total uploaded documents: {len(names)}" + (f" ({', '.join(names)})" if names else "")
-    context_block = "\n\n---\n\n".join(contexts) if contexts else "No document context."
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}] + history[-6:] + [
-        {"role": "user", "content": f"{doc_info}\n\nContext:\n{context_block}\n\nQuestion: {question.strip()}"}
-    ]
+    if names:
+        system_prompt = SYSTEM_PROMPT
+        doc_info = f"Total uploaded documents: {len(names)} ({', '.join(names)})"
+        context_block = "\n\n---\n\n".join(contexts) if contexts else "No document context."
+        user_content = f"{doc_info}\n\nContext:\n{context_block}\n\nQuestion: {question.strip()}"
+    else:
+        system_prompt = GENERAL_SYSTEM_PROMPT
+        user_content = question.strip()
+    messages = [{"role": "system", "content": system_prompt}] + history[-6:] + [{"role": "user", "content": user_content}]
     res = Groq(api_key=GROQ_API_KEY).chat.completions.create(model=GROQ_MODEL, messages=messages, temperature=0.2, max_tokens=1024)
     return _SOURCES_RE.sub("", _CITATION_RE.sub("", res.choices[0].message.content or "")).strip()

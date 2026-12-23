@@ -115,8 +115,6 @@ def clear_chat_history(request: Request) -> dict[str, bool]:
 @app.post("/api/chat")
 def chat(request: Request, payload: ChatRequest) -> dict[str, str]:
     store = _session_store(request)
-    if not store.chunks:
-        raise HTTPException(status_code=400, detail="Please upload at least one document first.")
     valid_ids = [doc_id for doc_id in (payload.doc_ids or []) if doc_id in store.documents]
     if payload.doc_ids and not valid_ids:
         raise HTTPException(status_code=404, detail="Document not found.")
