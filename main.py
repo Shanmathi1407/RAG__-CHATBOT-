@@ -42,6 +42,8 @@ async def session_middleware(request: Request, call_next):
     request.state.session_id = session_id
 
     response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, private"
     if is_new_session:
         is_https = (
             request.url.scheme == "https"
